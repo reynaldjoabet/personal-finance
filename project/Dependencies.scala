@@ -8,8 +8,8 @@ object Dependencies {
     val catsEffect    = "3.7.1"
     val fs2           = "3.16.0"
     val fs2Kafka      = "4.3.0"
-    val chimney       = "2.1.2"
-    val uuidGenerator = "5.2.0"
+    val chimney       = "2.1.3"
+    val uuidGenerator = "5.2.1"
 
     // Locked set: iron-skunk 3.4.x is the first iron built against skunk-core 2.x, and
     // skunk 2.x in turn depends on otel4s-core 1.1.0. Bump iron, skunk and otel4s
@@ -18,10 +18,10 @@ object Dependencies {
 
     // --- HTTP ---
     val http4s = "0.23.39"
-    val sttp4  = "4.1.3"
+    val sttp4  = "4.2.0"
 
     // --- JSON ---
-    val jsoniter = "2.43.0"
+    val jsoniter = "2.45.0"
     val circe    = "0.14.17"
 
     // --- DB ---
@@ -31,7 +31,7 @@ object Dependencies {
     val postgres = "42.7.15"
 
     // --- Security ---
-    val jwtScala         = "12.0.1"
+    val jwtScala         = "12.2.1"
     val bouncycastle     = "1.87"
     val password4j       = "1.8.4"
     val auth0            = "4.6.2"
@@ -49,16 +49,17 @@ object Dependencies {
     // --- Observability ---
     val datadog = "2.63.0"
     val kamon   = "2.8.1"
-    val otel4s  = "1.2.0" // locked to iron and skunk; see the note on Versions.iron
+    val otel4s  = "1.3.0" // locked to iron and skunk; see the note on Versions.iron
 
     // --- Config ---
-    val pureconfig = "0.17.11"
+    val pureconfig = "0.17.12"
 
     // --- Testing ---
     val munit           = "1.3.7"
     val munitCatsEffect = "2.2.1"
-    val hedgehog        = "0.15.1"
+    val hedgehog        = "0.16.0"
     val scalacheck      = "1.20.0"
+    val testcontainers  = "2.0.5"
 
   }
 
@@ -240,6 +241,10 @@ object Dependencies {
     val munitCatsEffect = "org.typelevel" %% "munit-cats-effect" % Versions.munitCatsEffect % Test
 
     val scalacheck = "org.scalacheck" %% "scalacheck" % Versions.scalacheck % Test
+
+    // PostgreSQL in Docker for the repository tests.
+    val testcontainers =
+      "org.testcontainers" % "testcontainers-postgresql" % Versions.testcontainers % Test
 
     val hedgehog = Seq(
       "qa.hedgehog" %% "hedgehog-core" % Versions.hedgehog % Test,
