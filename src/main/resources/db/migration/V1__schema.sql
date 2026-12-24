@@ -1,9 +1,9 @@
 -- Personal Finance Assistant schema (PostgreSQL).
--- Run once against a fresh database before starting the app.
+-- The first of the migrations in this folder; run them all, in order (see the README).
 --
 -- Requires PostgreSQL 18+ for the built-in uuidv7(); written for 19.
--- CREATE TABLE IF NOT EXISTS skips existing tables entirely, so the constraints below
--- only apply to a fresh database -- an existing one needs explicit ALTER TABLEs.
+-- CREATE TABLE IF NOT EXISTS skips existing tables entirely, so this changes nothing in a
+-- database that already has them.
 --
 -- Column types (varchar(n), char(3)) must match the skunk codecs in finance.db.Codecs:
 -- skunk checks parameter and column types when it prepares a statement.

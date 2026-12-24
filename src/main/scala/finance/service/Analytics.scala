@@ -1,6 +1,6 @@
 package finance.service
 
-import java.time.{LocalDate, YearMonth}
+import java.time.{YearMonth, ZoneOffset}
 
 import cats.effect.*
 import cats.syntax.all.*
@@ -11,46 +11,48 @@ import finance.domain.*
 trait Analytics[F[_]] {
 
   def monthly(user: UserId, month: YearMonth): F[MonthlySummary]
+
+  /**
+    * This month and the ones before it, `n` in all, newest first.
+    */
   def lastNMonths(user: UserId, n: Int): F[List[MonthlySummary]]
 
 }
 
 object Analytics {
 
-  def make[F[_]: Concurrent](txs: Transactions[F]): Analytics[F] =
+  def make[F[_]: Temporal](txs: Transactions[F]): Analytics[F] =
     new Analytics[F] {
 
-      def monthly(user: UserId, month: YearMonth): F[MonthlySummary] = {
-        val from = month.atDay(1)
-        val to   = month.atEndOfMonth
-        txs.betweenForUser(user, from, to).map(rollup(month, _))
-      }
+      def monthly(user: UserId, month: YearMonth): F[MonthlySummary] =
+        txs.monthlyTotals(user, month, month).map(summary(month, _))
 
-      def lastNMonths(user: UserId, n: Int): F[List[MonthlySummary]] = {
-        val today  = LocalDate.now()
-        val months = (0 until n).toList.map(i => YearMonth.from(today.minusMonths(i.toLong)))
-        months.traverse(monthly(user, _))
-      }
+      def lastNMonths(user: UserId, n: Int): F[List[MonthlySummary]] =
+        Clock[F].realTimeInstant.flatMap { now =>
+          // UTC, like the dates of the transactions.
+          val current = YearMonth.from(now.atZone(ZoneOffset.UTC))
+          val months  = List.tabulate(n)(i => current.minusMonths(i.toLong))
+          months.lastOption.fold(List.empty[MonthlySummary].pure[F]) { oldest =>
+            txs.monthlyTotals(user, oldest, current).map { totals =>
+              val byMonth = totals.groupBy(_.month)
+              months.map(month => summary(month, byMonth.getOrElse(month, Nil)))
+            }
+          }
+        }
     }
 
-  private def rollup(month: YearMonth, ts: List[Transaction]): MonthlySummary = {
-    val inflow  = ts.collect { case t if t.amount.value > 0L => t.amount.value }.sum
-    val outflow = ts.collect { case t if t.amount.value < 0L => -t.amount.value }.sum
-
-    val byCat: List[CategoryTotal] =
-      ts.groupBy(_.category)
-        .collect { case (Some(cat), rows) =>
-          CategoryTotal(cat, rows.map(_.amount.value).sum, rows.size)
-        }
-        .toList
-        .sortBy(-_.totalMinor.abs)
+  private def summary(month: YearMonth, totals: List[MonthlyCategoryTotal]): MonthlySummary = {
+    val inflow  = totals.map(_.inflowMinor).sum
+    val outflow = totals.map(_.outflowMinor).sum
 
     MonthlySummary(
       month = month,
       inflowMinor = inflow,
       outflowMinor = outflow,
       netMinor = inflow - outflow,
-      byCategory = byCat
+      byCategory = totals
+        .flatMap(t => t.category.map(CategoryTotal(_, t.inflowMinor - t.outflowMinor, t.count)))
+        .sortBy(-_.totalMinor.abs)
     )
   }
 

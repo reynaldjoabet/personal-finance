@@ -12,27 +12,17 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.middleware.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
-import org.typelevel.otel4s.metrics.Meter.Implicits.noop
-import org.typelevel.otel4s.trace.Tracer.Implicits.noop
-import skunk.*
 
 object Main extends IOApp.Simple {
 
   def run: IO[Unit] = {
     given org.typelevel.log4cats.Logger[IO] = Slf4jLogger.getLogger[IO]
-    // skunk 2.x resolves provider instances where 1.x took a Tracer and Meter directly
-    given org.typelevel.otel4s.trace.TracerProvider[IO] =
-      org.typelevel.otel4s.trace.TracerProvider.noop[IO]
-    given org.typelevel.otel4s.metrics.MeterProvider[IO] =
-      org.typelevel.otel4s.metrics.MeterProvider.noop[IO]
 
     val server: Resource[IO, Unit] =
       for {
         cfg <- Resource.eval(AppConfig.load[IO])
 
-        pool <- Session
-                  .Builder[IO]
-                  .pooled(max = cfg.db.poolMax)
+        pool <- SessionPool.make[IO](cfg.db)
 
         httpClient <- EmberClientBuilder.default[IO].build
 

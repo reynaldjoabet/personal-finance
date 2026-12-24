@@ -57,7 +57,7 @@ object TrueLayerTokens {
     val upsert: Command[(UserId, TlTokens)] =
       sql"""
         INSERT INTO truelayer_tokens (user_id, access_token, refresh_token, expires_at, scope, updated_at)
-        VALUES ($userIdC, $text, $text, $instantC, ${text.opt}, $instantC)
+        VALUES ($userIdC, $text, $text, $instantC, ${text.opt}, now())
         ON CONFLICT (user_id) DO UPDATE
           SET access_token  = EXCLUDED.access_token,
               refresh_token = EXCLUDED.refresh_token,
@@ -65,7 +65,7 @@ object TrueLayerTokens {
               scope         = EXCLUDED.scope,
               updated_at    = EXCLUDED.updated_at
       """.command.contramap[(UserId, TlTokens)] { case (uid, t) =>
-        (uid, t.accessToken, t.refreshToken, t.expiresAt, t.scope, Instant.now())
+        (uid, t.accessToken, t.refreshToken, t.expiresAt, t.scope)
       }
 
     val byUser: Query[UserId, TlTokens] =

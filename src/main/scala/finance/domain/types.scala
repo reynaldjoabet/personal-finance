@@ -84,6 +84,12 @@ object PasswordHash extends RefinedType[String, Not[Blank] & MaxLength[120]] {}
 type PlainPassword = PlainPassword.T
 object PlainPassword extends RefinedType[String, MinLength[8] & MaxLength[200]] {}
 
+/**
+  * An id given by the bank or by TrueLayer. The limit is the length of the `external_id` columns.
+  */
+type ExternalId = ExternalId.T
+object ExternalId extends RefinedType[String, Not[Blank] & MaxLength[128]] {}
+
 // ---------- Aggregates ----------
 
 final case class User(
@@ -93,15 +99,29 @@ final case class User(
     createdAt: Instant
 )
 
-enum AccountKind derives CanEqual {
-  case Checking, Savings, Credit
+/**
+  * `value` is the name used in the database and in JSON.
+  */
+enum AccountKind(val value: String) derives CanEqual {
+
+  case Checking extends AccountKind("checking")
+  case Savings  extends AccountKind("savings")
+  case Credit   extends AccountKind("credit")
+
+}
+
+object AccountKind {
+
+  def either(value: String): Either[String, AccountKind] =
+    values.find(_.value == value).toRight(s"unknown account kind: $value")
+
 }
 
 final case class Account(
     id: AccountId,
     userId: UserId,
-    provider: String,   // e.g. "truelayer"
-    externalId: String, // bank-side id
+    provider: String,       // e.g. "truelayer"
+    externalId: ExternalId, // bank-side id
     kind: AccountKind,
     currency: Currency,
     balance: BalanceMinor,
@@ -111,6 +131,7 @@ final case class Account(
 final case class Transaction(
     id: TransactionId,
     accountId: AccountId,
+    externalId: ExternalId, // the same for the same transaction in every sync
     occurredOn: LocalDate,
     amount: AmountMinor,
     currency: Currency,
@@ -119,6 +140,18 @@ final case class Transaction(
 )
 
 // ---------- Domain summaries returned by analytics ----------
+
+/**
+  * One user's transactions in one month and category, added up by the database. `outflowMinor` is
+  * positive.
+  */
+final case class MonthlyCategoryTotal(
+    month: java.time.YearMonth,
+    category: Option[CategoryLabel],
+    inflowMinor: Long,
+    outflowMinor: Long,
+    count: Int
+)
 
 final case class CategoryTotal(category: CategoryLabel, totalMinor: Long, count: Int)
 

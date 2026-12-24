@@ -35,6 +35,14 @@ trait TrueLayer[F[_]] {
 
   def listAccounts(token: TrueLayer.AccessToken): F[List[TrueLayer.RawAccount]]
 
+  /**
+    * The account's balance; `None` when TrueLayer has none for it.
+    */
+  def balance(
+      token: TrueLayer.AccessToken,
+      accountExternalId: String
+  ): F[Option[TrueLayer.RawBalance]]
+
   def listTransactions(
       token: TrueLayer.AccessToken,
       accountExternalId: String,
@@ -62,15 +70,18 @@ object TrueLayer {
       account_id: String,
       account_type: String,
       currency: String,
-      display_name: String,
-      provider: RawProvider,
-      balance: Long
+      display_name: String
   )
 
-  final case class RawProvider(provider_id: String)
+  /**
+    * `current` is in pounds or euros, not in pence or cents, and leaves out pending transactions.
+    */
+  final case class RawBalance(currency: String, current: BigDecimal)
 
   final case class RawTransaction(
-      transaction_id: String,
+      transaction_id: String, // may change between requests, so only for log lines
+      normalised_provider_transaction_id: Option[String],
+      provider_transaction_id: Option[String],
       timestamp: Instant,
       description: String,
       amount: BigDecimal,
@@ -78,8 +89,8 @@ object TrueLayer {
       transaction_category: Option[String]
   )
 
-  given Decoder[RawProvider]    = deriveDecoder
   given Decoder[RawAccount]     = deriveDecoder
+  given Decoder[RawBalance]     = deriveDecoder
   given Decoder[RawTransaction] = deriveDecoder
 
   /**
@@ -153,6 +164,14 @@ object TrueLayer {
         client.expect[Envelope[RawAccount]](req).map(_.results)
       }
 
+      def balance(token: AccessToken, accountExternalId: String): F[Option[RawBalance]] = {
+        val req = Request[F](
+          Method.GET,
+          apiBase / "data" / "v1" / "accounts" / accountExternalId / "balance"
+        ).putHeaders(auth(token))
+        client.expect[Envelope[RawBalance]](req).map(_.results.headOption)
+      }
+
       def listTransactions(
           token: AccessToken,
           accountExternalId: String,
@@ -177,25 +196,47 @@ object TrueLayer {
     * Promote raw API rows to the domain. This is *the* boundary where we apply Iron constraints —
     * any malformed upstream row becomes a `Left`.
     */
-  def toDomainAccount(userId: UserId, raw: RawAccount): Either[String, Account] =
+  def toDomainAccount(
+      userId: UserId,
+      raw: RawAccount,
+      balance: RawBalance
+  ): Either[String, Account] =
     for {
       cur  <- Currency.either(raw.currency)
+      ext  <- ExternalId.either(raw.account_id)
       kind <- raw.account_type.toLowerCase match {
-                case "transaction" | "current" => Right(AccountKind.Checking)
-                case "savings"                 => Right(AccountKind.Savings)
-                case "credit_card" | "credit"  => Right(AccountKind.Credit)
-                case other                     => Left(s"unknown TrueLayer account_type: $other")
+                case "transaction" | "business_transaction" => Right(AccountKind.Checking)
+                case "savings" | "business_savings"         => Right(AccountKind.Savings)
+                case other                                  => Left(s"unknown TrueLayer account_type: $other")
               }
+      _ <- Either.cond(
+             balance.currency == raw.currency,
+             (),
+             s"balance in ${balance.currency} for an account in ${raw.currency}"
+           )
+      bal <- toMinorUnits(balance.current, cur)
     } yield Account(
       id = AccountId.assume(Uuid.next()),
       userId = userId,
       provider = "truelayer",
-      externalId = raw.account_id,
+      externalId = ext,
       kind = kind,
       currency = cur,
-      balance = BalanceMinor.assume(raw.balance),
+      balance = BalanceMinor.assume(bal),
       updatedAt = Instant.now()
     )
+
+  /**
+    * 12.34 GBP to 1234 pence. How many decimals there are depends on the currency.
+    */
+  private def toMinorUnits(amount: BigDecimal, currency: Currency): Either[String, Long] =
+    Either
+      .catchNonFatal {
+        val decimals = java.util.Currency.getInstance(currency.value).getDefaultFractionDigits
+        val minor    = amount.setScale(decimals, BigDecimal.RoundingMode.HALF_EVEN)
+        minor.bigDecimal.movePointRight(decimals).longValueExact
+      }
+      .leftMap(_ => s"can't store $amount ${currency.value} in minor units")
 
   def toDomainTransaction(
       accountId: AccountId,
@@ -203,14 +244,21 @@ object TrueLayer {
       raw: RawTransaction
   ): Either[String, Transaction] =
     for {
+      // The first one is documented not to change between requests; the bank's own id is the best
+      // we have without it. With neither, every sync would store the transaction again.
+      ext <- raw.normalised_provider_transaction_id
+               .orElse(raw.provider_transaction_id)
+               .toRight("no id that stays the same between requests")
+               .flatMap(ExternalId.either)
       m   <- Merchant.either(raw.description)
-      amt <- AmountMinor.either((raw.amount * 100).toLong)
+      amt <- toMinorUnits(raw.amount, cur).map(AmountMinor.assume)
       cat <- raw.transaction_category.fold[Either[String, Option[CategoryLabel]]](Right(None))(
                CategoryLabel.either(_).map(Some(_))
              )
     } yield Transaction(
       id = TransactionId.assume(Uuid.next()),
       accountId = accountId,
+      externalId = ext,
       occurredOn = raw.timestamp.atZone(java.time.ZoneOffset.UTC).toLocalDate,
       amount = amt,
       currency = cur,

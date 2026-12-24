@@ -1,6 +1,6 @@
 package finance.service
 
-import java.time.{Instant, LocalDate}
+import java.time.{LocalDate, ZoneOffset}
 
 import cats.effect.*
 import cats.syntax.all.*
@@ -19,19 +19,34 @@ import org.typelevel.log4cats.Logger
   * partial progress beats none.
   */
 trait TrueLayerSync[F[_]] {
-  def syncUser(userId: UserId, windowDays: Int = 90): F[TrueLayerSync.Result]
+
+  def syncUser(
+      userId: UserId,
+      windowDays: Int = 90
+  ): F[Either[TrueLayerSync.Error, TrueLayerSync.Result]]
+
 }
 
 object TrueLayerSync {
 
-  final case class Result(accountsUpserted: Int, transactionsInserted: Int, skipped: Int)
+  /**
+    * `transactionsInserted` counts only the transactions that were new.
+    */
+  final case class Result(accountsUpserted: Int, transactionsInserted: Int, skipped: Int) {
 
-  sealed trait Error extends Product with Serializable
-  object Error {
+    def plus(other: Result): Result = Result(
+      accountsUpserted + other.accountsUpserted,
+      transactionsInserted + other.transactionsInserted,
+      skipped + other.skipped
+    )
 
-    case object NotConnected                   extends Error
-    final case class Upstream(message: String) extends Error
+  }
 
+  /**
+    * What the caller can act on. A failing call to TrueLayer or to the database is raised instead.
+    */
+  enum Error derives CanEqual {
+    case NotConnected
   }
 
   /**
@@ -47,56 +62,60 @@ object TrueLayerSync {
   ): TrueLayerSync[F] =
     new TrueLayerSync[F] {
 
-      def syncUser(userId: UserId, windowDays: Int = 90): F[Result] =
+      def syncUser(userId: UserId, windowDays: Int = 90): F[Either[Error, Result]] =
         tokens.find(userId).flatMap {
-          case None    => Async[F].raiseError(new RuntimeException("user has not connected TrueLayer"))
-          case Some(t) =>
-            freshAccess(userId, t).flatMap { active =>
-              val accessTok = TrueLayer.AccessToken(active.accessToken)
-              tl.listAccounts(accessTok).flatMap { rawAccounts =>
-                val to   = LocalDate.now()
-                val from = to.minusDays(windowDays.toLong)
-
-                rawAccounts.foldLeftM(Result(0, 0, 0)) { (acc, raw) =>
-                  TrueLayer.toDomainAccount(userId, raw) match {
-                    case Left(err) =>
-                      Logger[F]
-                        .warn(s"skipping account ${raw.account_id}: $err")
-                        .as(acc.copy(skipped = acc.skipped + 1))
-                    case Right(account) =>
-                      for {
-                        _      <- accounts.upsert(account)
-                        rawTxs <- tl.listTransactions(accessTok, account.externalId, from, to)
-                        // partitionMap: Left -> first slot, Right -> second. We want the failures (with their raw row
-                        // for the log line) on the left and the successfully-promoted Transactions on the right.
-                        partitioned = rawTxs.partitionMap { (r: TrueLayer.RawTransaction) =>
-                                        TrueLayer
-                                          .toDomainTransaction(account.id, account.currency, r)
-                                          .left
-                                          .map(err => (r, err))
-                                      }
-                        (bad, good) = partitioned
-                        _          <- bad.traverse_ { case (r, err) =>
-                               Logger[F].warn(s"skipping tx ${r.transaction_id}: $err")
-                             }
-                        _ <- transactions.insertAll(good)
-                      } yield acc.copy(
-                        accountsUpserted = acc.accountsUpserted + 1,
-                        transactionsInserted = acc.transactionsInserted + good.size,
-                        skipped = acc.skipped + bad.size
-                      )
-                  }
-                }
-              }
-            }
+          case None         => Either.left[Error, Result](Error.NotConnected).pure[F]
+          case Some(stored) =>
+            for {
+              active <- freshAccess(userId, stored)
+              access  = TrueLayer.AccessToken(active.accessToken)
+              raw    <- tl.listAccounts(access)
+              now    <- Async[F].realTimeInstant
+              to      = now.atZone(ZoneOffset.UTC).toLocalDate
+              from    = to.minusDays(windowDays.toLong)
+              result <- raw.foldLeftM(Result(0, 0, 0)) { (total, account) =>
+                          syncAccount(userId, access, from, to, account).map(total.plus)
+                        }
+            } yield Right(result)
         }
 
-      private def freshAccess(userId: UserId, current: TlTokens): F[TlTokens] = {
-        val now = Instant.now()
-        if (current.expiresAt.isAfter(now.plusSeconds(refreshSkewSeconds))) current.pure[F]
-        else
-          tl.refresh(current.refreshToken).flatTap(tokens.upsert(userId, _))
-      }
+      private def syncAccount(
+          userId: UserId,
+          access: TrueLayer.AccessToken,
+          from: LocalDate,
+          to: LocalDate,
+          raw: TrueLayer.RawAccount
+      ): F[Result] =
+        tl.balance(access, raw.account_id)
+          .map(
+            _.toRight("no balance").flatMap(TrueLayer.toDomainAccount(userId, raw, _))
+          )
+          .flatMap {
+            case Left(err) =>
+              Logger[F].warn(s"skipping account ${raw.account_id}: $err").as(Result(0, 0, 1))
+            case Right(account) =>
+              for {
+                // Not account.id: an account we already have keeps the id it was first stored under.
+                accountId  <- accounts.upsert(account)
+                rawTxs     <- tl.listTransactions(access, account.externalId.value, from, to)
+                (bad, good) = rawTxs.partitionMap { r =>
+                                TrueLayer
+                                  .toDomainTransaction(accountId, account.currency, r)
+                                  .left
+                                  .map(err => (r, err))
+                              }
+                _ <- bad.traverse_ { (r, err) =>
+                       Logger[F].warn(s"skipping tx ${r.transaction_id}: $err")
+                     }
+                inserted <- transactions.insertAll(good)
+              } yield Result(1, inserted, bad.size)
+          }
+
+      private def freshAccess(userId: UserId, current: TlTokens): F[TlTokens] =
+        Async[F].realTimeInstant.flatMap { now =>
+          if (current.expiresAt.isAfter(now.plusSeconds(refreshSkewSeconds))) current.pure[F]
+          else tl.refresh(current.refreshToken).flatTap(tokens.upsert(userId, _))
+        }
     }
 
 }

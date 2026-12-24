@@ -20,18 +20,8 @@ object Json {
       scala.util.Try(YearMonth.parse(s)).toEither.left.map(_.getMessage)
     )
 
-  given Encoder[AccountKind] = Encoder.encodeString.contramap {
-    case AccountKind.Checking => "checking"
-    case AccountKind.Savings  => "savings"
-    case AccountKind.Credit   => "credit"
-  }
-
-  given Decoder[AccountKind] = Decoder.decodeString.emap {
-    case "checking" => Right(AccountKind.Checking)
-    case "savings"  => Right(AccountKind.Savings)
-    case "credit"   => Right(AccountKind.Credit)
-    case other      => Left(s"unknown account kind: $other")
-  }
+  given Encoder[AccountKind] = Encoder.encodeString.contramap(_.value)
+  given Decoder[AccountKind] = Decoder.decodeString.emap(AccountKind.either)
 
   given Encoder[User]           = deriveEncoder
   given Encoder[Account]        = deriveEncoder

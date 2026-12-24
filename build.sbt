@@ -23,7 +23,9 @@ Global / onChangedBuildSource := ReloadOnSourceChanges
 
 lazy val root = (project in file("."))
   .settings(
-    name                 := "personal-finance",
+    name := "personal-finance",
+    // The PostgreSQL container is removed when the test JVM ends, so it needs a JVM of its own.
+    Test / fork          := true,
     libraryDependencies ++= Seq(
       // Core
       Dependencies.core.catsEffect,
@@ -76,7 +78,8 @@ lazy val root = (project in file("."))
       // Testing
       Dependencies.testing.munit,
       Dependencies.testing.munitCatsEffect,
-      Dependencies.testing.scalacheck
+      Dependencies.testing.scalacheck,
+      Dependencies.testing.testcontainers
     )
       ++ Dependencies.http.http4s.core
       ++ Dependencies.json.jsoniter.core

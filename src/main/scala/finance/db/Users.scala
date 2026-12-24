@@ -10,9 +10,10 @@ import skunk.implicits.*
 trait Users[F[_]] {
 
   /**
-    * Create a new user with credentials. Caller is responsible for hashing the password.
+    * Create a new user with credentials. Caller is responsible for hashing the password. `None`
+    * means that the email is already registered.
     */
-  def register(email: Email, name: DisplayName, hash: PasswordHash): F[User]
+  def register(email: Email, name: DisplayName, hash: PasswordHash): F[Option[User]]
 
   def find(id: UserId): F[Option[User]]
   def findByEmail(email: Email): F[Option[User]]
@@ -38,11 +39,11 @@ object Users {
   def make[F[_]: Concurrent](pool: Resource[F, Session[F]]): Users[F] =
     new Users[F] {
 
-      def register(emailV: Email, nameV: DisplayName, hashV: PasswordHash): F[User] =
+      def register(emailV: Email, nameV: DisplayName, hashV: PasswordHash): F[Option[User]] =
         // Generated inside `use` so the side effect stays suspended with the rest of the session.
         pool.use { session =>
           val id = UserId.assume(Uuid.next())
-          session.prepare(Q.insert).flatMap(_.unique(id, emailV, nameV, hashV))
+          session.prepare(Q.insert).flatMap(_.option(id, emailV, nameV, hashV))
         }
 
       def find(id: UserId): F[Option[User]] =
@@ -61,6 +62,7 @@ object Users {
       sql"""
         INSERT INTO users (id, email, display_name, password_hash)
         VALUES ($userIdC, $emailC, $nameC, $hashC)
+        ON CONFLICT (email) DO NOTHING
         RETURNING id, email, display_name, created_at
       """.query(userC)
 

@@ -41,14 +41,8 @@ object Auth {
 
   final case class Token(value: String, expiresAt: Instant)
 
-  sealed trait Error extends Product with Serializable derives CanEqual
-  object Error {
-
-    case object EmailTaken                     extends Error
-    case object InvalidCredentials             extends Error
-    case object InvalidToken                   extends Error
-    final case class Internal(message: String) extends Error
-
+  enum Error derives CanEqual {
+    case EmailTaken, InvalidCredentials, InvalidToken
   }
 
   /**
@@ -98,12 +92,13 @@ object Auth {
         Token(jwt.serialize(), expiresAt)
       }
 
-      private def hash(plain: PlainPassword): F[PasswordHash] = Sync[F].delay {
+      // bcrypt is slow on purpose: `blocking` keeps it off the threads that serve other requests.
+      private def hash(plain: PlainPassword): F[PasswordHash] = Sync[F].blocking {
         val s = Password.hash(plain.value).withBcrypt().getResult
         PasswordHash.assume(s)
       }
 
-      private def check(plain: PlainPassword, stored: PasswordHash): F[Boolean] = Sync[F].delay {
+      private def check(plain: PlainPassword, stored: PasswordHash): F[Boolean] = Sync[F].blocking {
         Password.check(plain.value, stored.value).withBcrypt()
       }
 
@@ -116,8 +111,10 @@ object Auth {
           case Some(_) => Sync[F].pure(Left(Error.EmailTaken))
           case None    =>
             hash(password).flatMap { h =>
-              users.register(email, name, h).flatMap { user =>
-                issue(user.id).map(tok => Right((user, tok)))
+              users.register(email, name, h).flatMap {
+                // Someone else registered this email while we were hashing.
+                case None       => Sync[F].pure(Left(Error.EmailTaken))
+                case Some(user) => issue(user.id).map(tok => Right((user, tok)))
               }
             }
         }

@@ -1,11 +1,14 @@
 package finance.db
 
-import java.time.ZoneOffset
+import java.time.{LocalDate, ZoneOffset}
+import java.util.UUID
+
+import scala.util.Try
 
 import finance.domain.*
-import skunk.{Transaction as _, *}
+import skunk.*
 import skunk.codec.all.*
-import org.typelevel.twiddles.syntax.*
+import skunk.data.{Arr, Type}
 import io.github.iltotore.iron.constraint.all.*
 import io.github.iltotore.iron.skunk.*
 
@@ -49,61 +52,33 @@ object Codecs {
   val accountId: Codec[AccountId]         = uuid.imap(AccountId.assume)(_.value)
   val transactionId: Codec[TransactionId] = uuid.imap(TransactionId.assume)(_.value)
 
+  val externalId: Codec[ExternalId] =
+    varchar(128).refined[Not[Blank] & MaxLength[128]].imap(ExternalId.assume)(_.value)
+
   val accountKind: Codec[AccountKind] =
-    varchar(16).eimap[AccountKind] {
-      case "checking" => Right(AccountKind.Checking)
-      case "savings"  => Right(AccountKind.Savings)
-      case "credit"   => Right(AccountKind.Credit)
-      case other      => Left(s"unknown account kind: $other")
-    } {
-      case AccountKind.Checking => "checking"
-      case AccountKind.Savings  => "savings"
-      case AccountKind.Credit   => "credit"
-    }
+    varchar(16).eimap(AccountKind.either)(_.value)
 
   val instant: Codec[java.time.Instant] =
     timestamptz.imap(_.toInstant)(_.atOffset(ZoneOffset.UTC))
 
+  // --- arrays, for inserting many rows with `unnest` (skunk has none for uuid and date) ---
+
+  val uuidArray: Codec[Arr[UUID]] =
+    Codec.array(_.toString, parsed(UUID.fromString), Type._uuid)
+
+  val dateArray: Codec[Arr[LocalDate]] =
+    Codec.array(_.toString, parsed(LocalDate.parse(_)), Type._date)
+
+  private def parsed[A](parse: String => A)(text: String): Either[String, A] =
+    Try(parse(text)).toEither.left.map(_.toString)
+
   // --- aggregates ---
-  // skunk 1.x's `*:` chain produces right-nested Tuple2 pairs `(A, (B, (C, ...)))`.
-  // Case class Mirrors are flat tuples `(A, B, C, ...)`, so `.to[T]` cannot derive
-  // an Iso for >2 fields. We bridge with explicit `imap` and nested destructuring.
 
   val user: Codec[User] =
-    (userId *: email *: displayName *: instant).imap { case (id, (em, (dn, ca))) =>
-      User(id, em, dn, ca)
-    }(u => (u.id, (u.email, (u.displayName, u.createdAt))))
+    (userId *: email *: displayName *: instant).to[User]
 
   val account: Codec[Account] =
-    (accountId *: userId *: varchar(64) *: varchar(128) *: accountKind *:
-      currency *: balanceMinor *: instant).imap {
-      case (id, (uid, (prov, (ext, (k, (cur, (bal, ua))))))) =>
-        Account(id, uid, prov, ext, k, cur, bal, ua)
-    }(a =>
-      (
-        a.id,
-        (
-          a.userId,
-          (
-            a.provider,
-            (a.externalId, (a.kind, (a.currency, (a.balance, a.updatedAt))))
-          )
-        )
-      )
-    )
-
-  val transaction: Codec[finance.domain.Transaction] =
-    (transactionId *: accountId *: date *: amountMinor *: currency *: merchant *: category.opt)
-      .imap { case (id, (aid, (occ, (amt, (cur, (mer, cat)))))) =>
-        finance.domain.Transaction(id, aid, occ, amt, cur, mer, cat)
-      }(t =>
-        (
-          t.id,
-          (
-            t.accountId,
-            (t.occurredOn, (t.amount, (t.currency, (t.merchant, t.category))))
-          )
-        )
-      )
+    (accountId *: userId *: varchar(64) *: externalId *: accountKind *: currency *:
+      balanceMinor *: instant).to[Account]
 
 }

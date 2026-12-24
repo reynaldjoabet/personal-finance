@@ -14,6 +14,7 @@ import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.Http4sDsl
+import org.typelevel.log4cats.Logger
 
 /**
   * Bundles together the public routes (health, auth, truelayer callback) and the authenticated
@@ -23,7 +24,7 @@ import org.http4s.dsl.Http4sDsl
   * The authed routes additionally enforce that the path's user id matches the authenticated subject
   * — a token holder can only act on their own resources.
   */
-final class Routes[F[_]: Async](
+final class Routes[F[_]: {Async, Logger}](
     auth: Auth[F],
     users: Users[F],
     accounts: Accounts[F],
@@ -65,9 +66,10 @@ final class Routes[F[_]: Async](
     case req @ POST -> Root / "auth" / "register" =>
       req.as[Json.Register].flatMap { r =>
         auth.register(r.email, r.displayName, r.password).flatMap {
-          case Right((_, tok))             => Created(Json.TokenResponse(tok.value, tok.expiresAt))
-          case Left(Auth.Error.EmailTaken) => Conflict(errorJson("email already registered"))
-          case Left(_)                     => InternalServerError(errorJson("could not register"))
+          case Right((_, tok))                                               => Created(Json.TokenResponse(tok.value, tok.expiresAt))
+          case Left(Auth.Error.EmailTaken)                                   => Conflict(errorJson("email already registered"))
+          case Left(Auth.Error.InvalidCredentials | Auth.Error.InvalidToken) =>
+            InternalServerError(errorJson("could not register"))
         }
       }
 
@@ -90,7 +92,8 @@ final class Routes[F[_]: Async](
             .flatMap(tokens => tlTokens.upsert(userId, tokens))
             .flatMap(_ => Ok(Map("connected" -> true).asJson))
             .handleErrorWith(e =>
-              BadGateway(errorJson(s"truelayer token exchange failed: ${e.getMessage}"))
+              Logger[F].error(e)("TrueLayer token exchange failed") *>
+                BadGateway(errorJson("truelayer token exchange failed"))
             )
       }
   }
@@ -124,14 +127,14 @@ final class Routes[F[_]: Async](
       requireSelf(id, me) {
         sync
           .syncUser(id)
-          .flatMap(r =>
-            Ok(Json.SyncResponse(r.accountsUpserted, r.transactionsInserted, r.skipped))
-          )
-          .handleErrorWith {
-            case e if Option(e.getMessage).exists(_.contains("has not connected")) =>
+          .flatMap {
+            case Right(r) =>
+              Ok(Json.SyncResponse(r.accountsUpserted, r.transactionsInserted, r.skipped))
+            case Left(TrueLayerSync.Error.NotConnected) =>
               Conflict(errorJson("user has not connected TrueLayer; call /truelayer/connect first"))
-            case e =>
-              BadGateway(errorJson(s"sync failed: ${e.getMessage}"))
+          }
+          .handleErrorWith { e =>
+            Logger[F].error(e)("TrueLayer sync failed") *> BadGateway(errorJson("sync failed"))
           }
       }
 

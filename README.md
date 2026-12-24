@@ -10,7 +10,7 @@ or DB decode), and the rest of the code can trust the value.
 
 ## Stack
 
-- Scala 3.3.6 — **braces-only** (`-no-indent` compiler flag)
+- Scala 3.9.0 — **braces-only** (`-no-indent` compiler flag)
 - [Iron](https://github.com/Iltotore/iron) + `iron-skunk` + `iron-circe`
 - [Skunk](https://typelevel.org/skunk/) (native Postgres protocol on Cats Effect)
 - http4s (Ember server) + Circe
@@ -38,10 +38,12 @@ not three layers up — and you can't accidentally pass a `Currency` where an
 
 ## Running
 
-1. Start a local Postgres and create a database:
+1. Start a local Postgres (18 or newer, for `uuidv7()`; tested on 19) and create a database:
    ```bash
    createdb finance
-   psql finance < src/main/resources/db/schema.sql
+   for f in src/main/resources/db/migration/V*.sql; do
+     psql finance -v ON_ERROR_STOP=1 -f "$f" || break
+   done
    ```
 
 2. Export config and run:
@@ -52,18 +54,35 @@ not three layers up — and you can't accidentally pass a `Currency` where an
    sbt run
    ```
 
+   The server also needs `AUTH_PRIVATE_KEY_PEM`, `AUTH_PUBLIC_KEY_PEM`, `TRUELAYER_CLIENT_ID`,
+   `TRUELAYER_CLIENT_SECRET` and `TRUELAYER_REDIRECT_URI`; see `AppConfig` for all settings.
+
 3. Try the API:
    ```bash
-   curl -X POST localhost:8080/users \
+   curl -X POST localhost:8080/auth/register \
      -H 'content-type: application/json' \
-     -d '{"email":"a@b.co","displayName":"Ada"}'
+     -d '{"email":"a@b.co","displayName":"Ada","password":"correct horse"}'
 
-   curl localhost:8080/users/<uuid>/summary/2026-04
-   curl localhost:8080/users/<uuid>/insights
+   curl -H "Authorization: Bearer $TOKEN" localhost:8080/users/<uuid>/summary/2026-04
+   curl -H "Authorization: Bearer $TOKEN" localhost:8080/users/<uuid>/insights
    ```
+
+## Upgrading an existing database
+
+For a database made from the old `db/schema.sql`, back it up (`pg_dump finance > backup.sql`), then:
+
+1. Run `V2__transaction_external_ids.sql` with `psql finance -v ON_ERROR_STOP=1 -f <file>`. It locks
+   the transactions table while it rewrites it.
+2. Deploy the new release.
+3. Once the old release is no longer running, run `V3__drop_old_account_key.sql` the same way.
+
+Transactions already stored don't have the bank's id yet. The next sync fills it in for those of the
+last 90 days, instead of storing them a second time.
+
+## Tests
+
+`sbt testFull` runs the repositories against PostgreSQL 19 in Docker, so Docker must be running.
 
 ## What's *not* in here
 
-- Authentication. Add JWT or session auth before exposing to real users.
-- TrueLayer OAuth flow. The client sketch assumes you already have an access token; the redirect/token-exchange dance is out of scope.
 - A real ML model. `Insights` is rule-based; the interface is stable so a model can be swapped in without touching callers.

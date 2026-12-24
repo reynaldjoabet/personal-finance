@@ -5,26 +5,23 @@ import cats.syntax.all.*
 
 import finance.domain.*
 import skunk.*
-import skunk.codec.all.*
 import skunk.implicits.*
 
 trait Accounts[F[_]] {
 
   def listFor(user: UserId): F[List[Account]]
-  def upsert(account: Account): F[Unit]
+
+  /**
+    * Store the account, or update its balance when this user already has it. Returns the id it is
+    * stored under, which for an existing account is not `account.id`.
+    */
+  def upsert(account: Account): F[AccountId]
 
 }
 
 object Accounts {
 
-  import Codecs.{
-    account as accountC,
-    accountId as accountIdC,
-    accountKind,
-    balanceMinor,
-    currency,
-    userId as userIdC
-  }
+  import Codecs.{account as accountC, accountId as accountIdC, userId as userIdC}
 
   def make[F[_]: Concurrent](pool: Resource[F, Session[F]]): Accounts[F] =
     new Accounts[F] {
@@ -32,8 +29,8 @@ object Accounts {
       def listFor(user: UserId): F[List[Account]] =
         pool.use(_.prepare(Q.listForUser).flatMap(_.stream(user, 64).compile.toList))
 
-      def upsert(a: Account): F[Unit] =
-        pool.use(_.prepare(Q.upsert).flatMap(_.execute(a))).void
+      def upsert(a: Account): F[AccountId] =
+        pool.use(_.prepare(Q.upsert).flatMap(_.unique(a)))
     }
 
   private object Q {
@@ -45,28 +42,15 @@ object Accounts {
         ORDER BY updated_at DESC
       """.query(accountC)
 
-    val upsert: Command[Account] =
+    val upsert: Query[Account, AccountId] =
       sql"""
         INSERT INTO accounts (id, user_id, provider, external_id, kind, currency, balance_minor, updated_at)
-        VALUES ($accountIdC, $userIdC, ${varchar(64)}, ${varchar(
-          128
-        )}, $accountKind, $currency, $balanceMinor, $timestamptz)
-        ON CONFLICT (provider, external_id) DO UPDATE
+        VALUES ($accountC)
+        ON CONFLICT (user_id, provider, external_id) DO UPDATE
           SET balance_minor = EXCLUDED.balance_minor,
               updated_at    = EXCLUDED.updated_at
-      """.command
-        .contramap[Account](a =>
-          (
-            a.id,
-            a.userId,
-            a.provider,
-            a.externalId,
-            a.kind,
-            a.currency,
-            a.balance,
-            a.updatedAt.atOffset(java.time.ZoneOffset.UTC)
-          )
-        )
+        RETURNING id
+      """.query(accountIdC)
 
   }
 
